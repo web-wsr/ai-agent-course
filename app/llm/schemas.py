@@ -1,3 +1,4 @@
+import json
 from enum import Enum
 from typing import Any, Literal, Self
 
@@ -13,9 +14,20 @@ class LLMToolCall(BaseModel):
     name: str = Field(..., description="工具名称")
     arguments: dict[str, Any] = Field(default_factory=dict, description="工具参数")
     raw_arguments: str = Field(
-        default="{}",
-        description="模型返回的原始参数字符串",
+        default="",
+        description="模型返回的原始参数字符串，回传模型时优先使用",
     )
+
+    @model_validator(mode="after")
+    def fill_raw_arguments(self) -> Self:
+        # 手工构造的 tool_call 没有原始字符串时，用解析后的参数序列化兜底，
+        # 避免回传时参数被丢成 "{}"
+        if not self.raw_arguments:
+            self.raw_arguments = json.dumps(
+                self.arguments, ensure_ascii=False, separators=(",", ":")
+            )
+
+        return self
 
 
 class LLMToolResultMessage(BaseModel):

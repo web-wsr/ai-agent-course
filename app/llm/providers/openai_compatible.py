@@ -229,7 +229,14 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                     "type": "function",
                     "function": {
                         "name": tool_call.name,
-                        "arguments": tool_call.raw_arguments,
+                        # 优先回传模型原始参数字符串，缺失时用解析后的参数兜底，
+                        # 避免构造场景下把参数丢成 "{}"
+                        "arguments": tool_call.raw_arguments
+                        or json.dumps(
+                            tool_call.arguments,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ),
                     },
                 }
                 for tool_call in message.tool_calls
