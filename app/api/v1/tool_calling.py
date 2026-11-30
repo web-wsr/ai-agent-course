@@ -32,6 +32,7 @@ async def list_tools(
                 "description": tool.description,
                 "enabled": tool.enabled,
                 "require_confirm": tool.require_confirm,
+                "required_roles": [role.value for role in tool.required_roles],
                 "args_schema": tool.args_schema.model_json_schema(),
                 "result_schema": tool.result_schema.model_json_schema(),
             }
@@ -50,6 +51,7 @@ async def run_tool_calling(
         user_question=request.question,
         model=request.model,
         llm_provider=llm_provider,
+        current_user=current_user,
     )
 
     return ApiResponse[dict](data=result)

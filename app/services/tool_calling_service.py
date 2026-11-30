@@ -10,6 +10,7 @@ from app.llm.schemas import (
     LLMResponse,
     LLMRole,
 )
+from app.schemas.user import CurrentUser
 from app.tools.executor import ToolExecutionError, tool_executor
 from app.tools.registry import tool_registry
 
@@ -22,6 +23,7 @@ class ToolCallingService:
         user_question: str,
         model: str,
         llm_provider: BaseLLMProvider,
+        current_user: CurrentUser,
     ) -> dict:
         messages = [
             LLMMessage(
@@ -84,15 +86,18 @@ class ToolCallingService:
                 result = await tool_executor.execute(
                     tool_name=tool_call.name,
                     arguments=tool_call.arguments,
+                    current_user=current_user,
                 )
 
             except ToolExecutionError as exc:
                 logger.warning(
-                    f"tool_call_failed tool_name={exc.tool_name} detail={exc.detail}"
+                    f"tool_call_failed tool_name={exc.tool_name} "
+                    f"code={exc.code} detail={exc.detail}"
                 )
 
                 result_content = {
                     "success": False,
+                    "error_code": exc.code,
                     "error": exc.message,
                     "detail": exc.detail,
                 }

@@ -19,6 +19,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.user import UserRole
+
 ToolCallable = Callable[..., Awaitable[BaseModel] | BaseModel]
 
 
@@ -39,6 +41,20 @@ class ToolDefinition(BaseModel):
     func: ToolCallable = Field(..., description="工具函数")
     enabled: bool = Field(default=True, description="是否启用")
     require_confirm: bool = Field(default=False, description="是否需要人工确认")
+    required_roles: list[UserRole] = Field(
+        default_factory=list,
+        description="允许调用该工具的角色列表，空列表表示不限制角色",
+    )
+
+    def allows_role(self, role: UserRole) -> bool:
+        """
+        判断某个角色是否可以调用该工具
+        """
+
+        if not self.required_roles:
+            return True
+
+        return role in self.required_roles
 
     def to_openai_tool(self) -> dict:
         schema = self.args_schema.model_json_schema()

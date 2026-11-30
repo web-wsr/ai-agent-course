@@ -1,6 +1,9 @@
 import asyncio
 
+from app.schemas.user import CurrentUser, UserRole
 from app.tools.executor import tool_executor
+
+USER = CurrentUser(user_id="u_demo", username="demo", role=UserRole.USER)
 
 
 async def main():
@@ -9,6 +12,7 @@ async def main():
         arguments={
             "order_id": "10001",
         },
+        current_user=USER,
     )
 
     print(result.model_dump())
@@ -18,6 +22,7 @@ async def main():
         arguments={
             "tracking_no": "SF10001",
         },
+        current_user=USER,
     )
 
     print(result.model_dump())

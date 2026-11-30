@@ -32,12 +32,14 @@ from app.llm.schemas import (
     LLMStreamChunk,
     LLMToolCall,
 )
+from app.schemas.user import CurrentUser, UserRole
 from app.services.tool_calling_service import tool_calling_service
 
 MODEL = "glm-5.3-flash"
 CALL_ID = "call_xxx"
 RAW_ARGUMENTS = '{"order_id":"10001"}'
 FINAL_ANSWER = "您的订单 10001 已发货，顺丰单号 SF10001。"
+USER = CurrentUser(user_id="u_test", username="tester", role=UserRole.USER)
 
 # 模型第一次返回的原始 assistant message（OpenAI/GLM 兼容格式）
 FIRST_ASSISTANT_MESSAGE = {
@@ -118,6 +120,7 @@ def run_service() -> tuple[dict, FakeLLMProvider]:
             user_question="帮我查一下订单 10001 到哪了？",
             model=MODEL,
             llm_provider=provider,
+            current_user=USER,
         )
     )
 

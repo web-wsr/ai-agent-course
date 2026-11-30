@@ -6,6 +6,7 @@ from app.tools.ecommerce import (
     query_order,
     transfer_human,
 )
+from app.schemas.user import UserRole
 from app.tools.schemas import (
     QueryLogisticsArgs,
     QueryLogisticsResult,
@@ -51,6 +52,7 @@ tool_registry.register(
         args_schema=QueryOrderArgs,
         result_schema=QueryOrderResult,
         func=query_order,
+        required_roles=[UserRole.ADMIN, UserRole.USER],
     )
 )
 
@@ -61,6 +63,7 @@ tool_registry.register(
         args_schema=QueryLogisticsArgs,
         result_schema=QueryLogisticsResult,
         func=query_logistics,
+        required_roles=[UserRole.ADMIN, UserRole.USER],
     )
 )
 
