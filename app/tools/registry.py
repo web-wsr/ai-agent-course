@@ -6,12 +6,15 @@ from app.tools.ecommerce import (
     query_order,
     transfer_human,
 )
+from app.tools.knowledge import search_knowledge_base
 from app.schemas.user import UserRole
 from app.tools.schemas import (
     QueryLogisticsArgs,
     QueryLogisticsResult,
     QueryOrderArgs,
     QueryOrderResult,
+    SearchKnowledgeBaseArgs,
+    SearchKnowledgeBaseResult,
     TransferHumanArgs,
     TransferHumanResult,
 )
@@ -74,5 +77,18 @@ tool_registry.register(
         args_schema=TransferHumanArgs,
         result_schema=TransferHumanResult,
         func=transfer_human,
+    )
+)
+
+tool_registry.register(
+    ToolDefinition(
+        name="search_knowledge_base",
+        description=(
+            "检索公司内部知识库，回答制度、流程、福利类问题。"
+            "当用户询问年假、请假、调休、报销、VPN 等公司规定时使用。"
+        ),
+        args_schema=SearchKnowledgeBaseArgs,
+        result_schema=SearchKnowledgeBaseResult,
+        func=search_knowledge_base,
     )
 )
