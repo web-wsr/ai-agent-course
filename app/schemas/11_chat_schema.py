@@ -1,5 +1,7 @@
 from enum import Enum
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
 
 class MessageRole(str, Enum):
     SYSTEM = "system"
@@ -7,9 +9,11 @@ class MessageRole(str, Enum):
     ASSISTANT = "assistant"
     TOOL = "tool"
 
+
 class ChatMessage(BaseModel):
     role: MessageRole = Field(..., description="消息的角色，例如 'user' 或 'assistant'")
     content: str = Field(..., min_length=1, description="消息的内容")
+
 
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -18,7 +22,9 @@ class ChatRequest(BaseModel):
     model: str = Field(default="deepseek-chat", description="模型名称")
     temperature: float = Field(default=0.7, ge=0, le=1, description="生成文本的随机性")
     stream: bool = Field(default=True, description="是否启用流式输出")
-    session_id: str | None = Field(default=None, alias="sessionId", description="会话ID")
+    session_id: str | None = Field(
+        default=None, alias="sessionId", description="会话ID"
+    )
 
     @field_validator("model")
     @classmethod
@@ -28,15 +34,19 @@ class ChatRequest(BaseModel):
             raise ValueError(f"模型{value}不存在")
         return value
 
+
 class ChatResponse(BaseModel):
     answer: str = Field(..., description="AI生成的回答")
     model: str = Field(..., description="使用的模型名称")
-    session_id: str | None = Field(default=None, alias="sessionId", description="会话ID")
+    session_id: str | None = Field(
+        default=None, alias="sessionId", description="会话ID"
+    )
+
 
 request = ChatRequest(
-    messages= [
+    messages=[
         ChatMessage(role=MessageRole.SYSTEM, content="你是一个AI助手"),
-        ChatMessage(role=MessageRole.USER, content="你好")
+        ChatMessage(role=MessageRole.USER, content="你好"),
     ],
     model="deepseek-chat",
     temperature=0.5,

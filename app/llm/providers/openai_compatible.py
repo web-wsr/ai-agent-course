@@ -13,10 +13,13 @@ from app.llm.errors import (
 )
 from app.llm.http_client import create_llm_http_client
 from app.llm.schemas import (
+    LLMMessage,
     LLMProviderName,
     LLMRequest,
     LLMResponse,
+    LLMRole,
     LLMStreamChunk,
+    LLMToolCall,
     LLMUsage,
 )
 
@@ -197,13 +200,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
     ) -> dict:
         payload = {
             "model": request.model or self.default_model,
-            "messages": [
-                {
-                    "role": message.role.value,
-                    "content": message.content,
-                }
-                for message in request.messages
-            ],
+            "messages": [self._build_message(message) for message in request.messages],
             "temperature": request.temperature,
             "stream": stream,
         }
@@ -213,6 +210,33 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
         if request.response_format is not None:
             payload["response_format"] = request.response_format
+
+        if request.tools:
+            payload["tools"] = request.tools
+
+        if request.tool_choice is not None:
+            payload["tool_choice"] = request.tool_choice
+
+        return payload
+
+    def _build_message(self, message: LLMMessage) -> dict:
+        payload: dict = {"role": message.role.value, "content": message.content}
+
+        if message.tool_calls:
+            payload["tool_calls"] = [
+                {
+                    "id": tool_call.id,
+                    "type": "function",
+                    "function": {
+                        "name": tool_call.name,
+                        "arguments": tool_call.raw_arguments,
+                    },
+                }
+                for tool_call in message.tool_calls
+            ]
+
+        if message.tool_call_id is not None:
+            payload["tool_call_id"] = message.tool_call_id
 
         return payload
 
@@ -228,11 +252,15 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             total_tokens=usage_data.get("total_tokens", 0),
         )
 
+        tool_calls = self._parse_tool_calls(message)
+
         return LLMResponse(
             provider=self.provider_name,
             model=data.get("model", self.default_model),
-            content=message.get("content", ""),
+            content=message.get("content") or "",
             usage=usage,
+            tool_calls=tool_calls,
+            finish_reason=choice.get("finish_reason"),
             raw_response=data,
         )
 
@@ -258,3 +286,27 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             usage=usage,
             raw_chunk=data,
         )
+
+    def _parse_tool_calls(self, message: dict) -> list[LLMToolCall]:
+        raw_tool_calls = message.get("tool_calls") or []
+        parsed_tool_calls: list[LLMToolCall] = []
+
+        for item in raw_tool_calls:
+            function = item.get("function") or {}
+            raw_arguments = function.get("arguments") or "{}"
+
+            try:
+                arguments = json.loads(raw_arguments)
+            except json.JSONDecodeError:
+                arguments = {}
+
+            parsed_tool_calls.append(
+                LLMToolCall(
+                    id=item.get("id", ""),
+                    name=function.get("name", ""),
+                    arguments=arguments,
+                    raw_arguments=raw_arguments,
+                )
+            )
+
+        return parsed_tool_calls
