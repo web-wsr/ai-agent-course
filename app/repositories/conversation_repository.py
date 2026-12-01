@@ -37,6 +37,8 @@ class ConversationRespository:
                 Message.status != MessageStatus.FAILED.value,
                 # 中断且一个字都没输出时内容为空，读出来会破坏 ChatMessage 校验
                 Message.content != "",
+                # 工具结果是中间过程，回放时缺少 assistant tool_calls 会成为非法消息
+                Message.role != MessageRole.TOOL.value,
             )
             .order_by(Message.created_at.asc())
         )

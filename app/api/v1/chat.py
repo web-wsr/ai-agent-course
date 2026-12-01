@@ -42,6 +42,7 @@ async def chat(
         request=request,
         db=db,
         redis=redis,
+        current_user=current_user,
     )
     result.trace_id = f"{result.trace_id}_user_{current_user.user_id}"
 

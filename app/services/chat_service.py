@@ -1,3 +1,4 @@
+import json
 import uuid
 
 from app.core.config import settings
@@ -23,8 +24,10 @@ from app.schemas.chat import (
     SourceDocument,
     TokenUsage,
 )
+from app.schemas.user import CurrentUser, UserRole
 from app.services.prompt_service import prompt_service
 from app.services.structured_output_service import structured_output_service
+from app.services.tool_calling_service import tool_calling_service
 from app.structured_outputs.schemas import IntentClassificationOutput
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +37,25 @@ logger = get_logger(__name__)
 # 意图识别命中后的固定话术：不进主模型，直接返回
 ASK_ORDER_ID_ANSWER = "请提供订单号，我帮你查询订单进度。"
 TRANSFER_HUMAN_ANSWER = "已为你转接人工客服，请稍等，客服会尽快接入。"
+
+# 只有电商客服场景才挂工具；其他场景走普通 LLM Chat
+TOOL_ENABLED_SCENARIO = PromptScenario.ECOMMERCE_CUSTOMER_SERVICE.value
+
+# 订单 / 物流类意图走 ToolCallingService
+TOOL_INTENTS = {"query_order", "logistics"}
+
+# 意图识别失败时的关键词兜底，避免模型抖动导致该调工具却没调
+ORDER_LOGISTICS_KEYWORDS = (
+    "订单",
+    "物流",
+    "快递",
+    "包裹",
+    "发货",
+    "运单",
+    "单号",
+    "到哪",
+    "签收",
+)
 
 
 def build_intent_gate_answer(intent: IntentClassificationOutput) -> str | None:
@@ -45,6 +67,34 @@ def build_intent_gate_answer(intent: IntentClassificationOutput) -> str | None:
         return TRANSFER_HUMAN_ANSWER
 
     return None
+
+
+def should_use_tools(
+    request: ChatRequest,
+    intent: IntentClassificationOutput | None,
+    user_message: str,
+) -> bool:
+    """是否走 ToolCallingService：先看场景，再看意图（意图缺失时关键词兜底）。"""
+
+    if request.prompt_scenario != TOOL_ENABLED_SCENARIO:
+        return False
+
+    if intent is not None:
+        return intent.intent in TOOL_INTENTS
+
+    return any(keyword in user_message for keyword in ORDER_LOGISTICS_KEYWORDS)
+
+
+def build_current_user(request: ChatRequest) -> CurrentUser:
+    """ChatRequest 里没有角色信息，按普通登录用户处理。"""
+
+    user_id = request.user_id or "anonymous"
+
+    return CurrentUser(
+        user_id=user_id,
+        username=user_id,
+        role=UserRole.USER,
+    )
 
 
 async def classify_chat_intent(
@@ -76,6 +126,7 @@ async def chat_with_ai(
     db: AsyncSession | None = None,
     redis: Redis | None = None,
     llm_provider: BaseLLMProvider | None = None,
+    current_user: CurrentUser | None = None,
 ) -> ChatResponse:
     # await asyncio.sleep(1)
     # 支持的模型
@@ -131,6 +182,8 @@ async def chat_with_ai(
             logger.warning(f"chat_intent_provider_unavailable error={exc}")
             llm_provider = None
 
+    intent: IntentClassificationOutput | None = None
+
     if llm_provider is not None:
         intent = await classify_chat_intent(
             user_message=latest_user_message,
@@ -151,6 +204,29 @@ async def chat_with_ai(
                 db=db,
                 redis=redis,
             )
+
+    # 订单 / 物流类问题：带上工具重新走一轮「模型 -> 工具 -> 模型」
+    if should_use_tools(
+        request=request,
+        intent=intent,
+        user_message=latest_user_message,
+    ):
+        logger.info(
+            f"chat_tool_routing model={model} "
+            f"intent={intent.intent if intent else 'unknown'} "
+            f"scenario={request.prompt_scenario}"
+        )
+
+        return await chat_with_tools(
+            request=request,
+            model=model,
+            provider_name=provider_name,
+            llm_provider=llm_provider,
+            user_message=latest_user_message,
+            db=db,
+            redis=redis,
+            current_user=current_user,
+        )
 
     llm_request = build_llm_request_from_chat_request(request)
 
@@ -222,6 +298,206 @@ async def chat_with_ai(
         usage=usage,
         sources=sources,
         latency_ms=500,
+    )
+
+
+async def chat_with_tools(
+    request: ChatRequest,
+    model: str,
+    provider_name: str,
+    user_message: str,
+    llm_provider: BaseLLMProvider | None = None,
+    db: AsyncSession | None = None,
+    redis: Redis | None = None,
+    current_user: CurrentUser | None = None,
+) -> ChatResponse:
+    """订单 / 物流问题：先让模型决定调用工具，再把工具结果交给模型总结。"""
+    current_user = current_user or build_current_user(request)
+
+    try:
+        provider = llm_provider or LLMProviderFactory.create(provider_name)
+
+        tool_chat = await tool_calling_service.run_with_tools(
+            user_question=user_message,
+            model=model,
+            llm_provider=provider,
+            current_user=current_user,
+        )
+
+    except (LLMProviderError, AppException) as exc:
+        logger.exception(f"chat_tool_calling_failed model={model}")
+
+        if db and request.session_id:
+            await save_failed_messages(
+                db=db,
+                session_id=request.session_id,
+                user_message=user_message,
+                model=model,
+            )
+
+        if isinstance(exc, AppException):
+            raise
+
+        raise AppException(
+            message=exc.message,
+            code=ErrorCode.LLM_CALL_FAILED,
+            status_code=500,
+            data={
+                "provider": exc.provider,
+                "status_code": exc.status_code,
+            },
+        ) from exc
+
+    answer = tool_chat["answer"]
+    tool_calls = tool_chat["tool_calls"]
+    tool_results = tool_chat["tool_results"]
+    usage = build_tool_usage(tool_chat.get("usage"))
+
+    # 消息表还没有 tool_calls 字段，先按需求写日志留痕
+    logger.info(
+        f"chat_tool_calls model={model} session_id={request.session_id} "
+        f"count={len(tool_calls)} "
+        f"tool_calls={json.dumps(tool_calls, ensure_ascii=False)}"
+    )
+
+    if tool_results:
+        logger.info(
+            f"chat_tool_results model={model} count={len(tool_results)} "
+            f"summary={json.dumps(build_tool_results_summary(tool_results), ensure_ascii=False)}"
+        )
+
+    if redis:
+        await cache_chat_response(
+            redis=redis,
+            question=user_message,
+            answer=answer,
+            model=model,
+        )
+
+    if db and request.session_id:
+        if tool_results:
+            await save_tool_chat_messages(
+                db=db,
+                session_id=request.session_id,
+                user_message=user_message,
+                answer=answer,
+                model=model,
+                tool_results=tool_results,
+                usage=usage,
+            )
+        else:
+            # 模型判断不需要工具，按普通对话落库
+            await save_chat_messages(
+                db=db,
+                session_id=request.session_id,
+                user_message=user_message,
+                answer=answer,
+                model=model,
+                usage=usage,
+            )
+
+    logger.info(
+        f"chat_tool_success model={model} tool_count={len(tool_calls)} "
+        f"answer_length={len(answer)} total_tokens={usage.total_tokens}"
+    )
+
+    return build_chat_response(
+        request=request,
+        answer=answer,
+        model=model,
+        usage=usage,
+        sources=[],
+        latency_ms=500,
+    )
+
+
+def build_tool_results_summary(tool_results: list[dict]) -> list[dict]:
+    """工具结果只记摘要，避免整段文档内容刷屏日志。"""
+
+    return [
+        {
+            "tool_call_id": item.get("tool_call_id"),
+            "tool_name": item.get("tool_name"),
+            "success": item["result"].get("success"),
+            "error_code": item["result"].get("error_code"),
+        }
+        for item in tool_results
+    ]
+
+
+def build_tool_usage(usage_data: dict | None) -> TokenUsage:
+    """把两轮调用的 token 合并成一个对外的 usage。"""
+
+    usage_data = usage_data or {}
+    first = usage_data.get("first")
+    final = usage_data.get("final")
+
+    if first is None and final is None:
+        return TokenUsage(
+            prompt_tokens=usage_data.get("prompt_tokens", 0),
+            completion_tokens=usage_data.get("completion_tokens", 0),
+            total_tokens=usage_data.get("total_tokens", 0),
+        )
+
+    first = first or {}
+    final = final or {}
+
+    return TokenUsage(
+        prompt_tokens=first.get("prompt_tokens", 0),
+        completion_tokens=final.get("completion_tokens", 0),
+        total_tokens=first.get("total_tokens", 0) + final.get("total_tokens", 0),
+    )
+
+
+async def save_tool_chat_messages(
+    db: AsyncSession,
+    session_id: str,
+    user_message: str,
+    answer: str,
+    model: str,
+    tool_results: list[dict],
+    usage: TokenUsage | None = None,
+) -> None:
+    """工具调用落库：用户消息 -> 每条工具结果（role=tool）-> 助手最终回答。"""
+
+    usage = usage or TokenUsage()
+
+    await conversation_repository.add_message(
+        db=db,
+        conversation_id=session_id,
+        role=MessageRole.USER.value,
+        content=user_message,
+        model=model,
+        prompt_tokens=usage.prompt_tokens,
+        total_tokens=usage.total_tokens,
+    )
+
+    for tool_result in tool_results:
+        await conversation_repository.add_message(
+            db=db,
+            conversation_id=session_id,
+            role=MessageRole.TOOL.value,
+            content=json.dumps(
+                {
+                    "tool_call_id": tool_result.get("tool_call_id"),
+                    "tool_name": tool_result.get("tool_name"),
+                    "arguments": tool_result.get("arguments"),
+                    "result": tool_result.get("result"),
+                },
+                ensure_ascii=False,
+            ),
+            model=model,
+        )
+
+    await conversation_repository.add_message(
+        db=db,
+        conversation_id=session_id,
+        role=MessageRole.ASSISTANT.value,
+        content=answer,
+        model=model,
+        completion_tokens=usage.completion_tokens,
+        total_tokens=usage.total_tokens,
+        status=MessageStatus.COMPLETED.value,
     )
 
 
