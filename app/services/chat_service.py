@@ -1,4 +1,5 @@
 import json
+import time
 import uuid
 
 from app.core.config import settings
@@ -140,28 +141,11 @@ async def chat_with_ai(
     #     answer=f"AI 模拟回答：你问的是【{request.message}】",
     #     model=request.model,
     # )
+    started_at = time.perf_counter()
     latest_user_message = get_latest_user_message(request)
     model = request.model or settings.default_model
 
     logger.info(f"chat_start model={model} message_count={len(request.messages)}")
-
-    if redis:
-        cached_answer = await get_cached_chat_response(
-            redis=redis, question=latest_user_message, model=model
-        )
-
-        if cached_answer:
-            logger.info("chat_response_cache_hit")
-
-            return ChatResponse(
-                answer=cached_answer,
-                model=model,
-                session_id=request.session_id,
-                message_id=f"m_{uuid.uuid4().hex[:8]}",
-                usage=TokenUsage(),
-                sources=[],
-                trace_id=f"trace_{uuid.uuid4().hex[:8]}",
-            )
 
     # if "触发业务异常" in latest_user_message:
     #     raise AppException(
@@ -224,9 +208,39 @@ async def chat_with_ai(
             llm_provider=llm_provider,
             user_message=latest_user_message,
             db=db,
-            redis=redis,
             current_user=current_user,
+            started_at=started_at,
         )
+
+    # 只有非工具场景才读缓存：订单 / 物流答案必须实时，不能被几分钟前的旧状态顶掉
+    if redis:
+        cached_answer = await get_cached_chat_response(
+            redis=redis, question=latest_user_message, model=model
+        )
+
+        if cached_answer:
+            logger.info("chat_response_cache_hit")
+
+            usage = TokenUsage()
+
+            if db and request.session_id:
+                await save_chat_messages(
+                    db=db,
+                    session_id=request.session_id,
+                    user_message=latest_user_message,
+                    answer=cached_answer,
+                    model=model,
+                    usage=usage,
+                )
+
+            return build_chat_response(
+                request=request,
+                answer=cached_answer,
+                model=model,
+                usage=usage,
+                sources=[],
+                latency_ms=elapsed_ms(started_at),
+            )
 
     llm_request = build_llm_request_from_chat_request(request)
 
@@ -297,7 +311,7 @@ async def chat_with_ai(
         model=model,
         usage=usage,
         sources=sources,
-        latency_ms=500,
+        latency_ms=elapsed_ms(started_at),
     )
 
 
@@ -308,8 +322,8 @@ async def chat_with_tools(
     user_message: str,
     llm_provider: BaseLLMProvider | None = None,
     db: AsyncSession | None = None,
-    redis: Redis | None = None,
     current_user: CurrentUser | None = None,
+    started_at: float | None = None,
 ) -> ChatResponse:
     """订单 / 物流问题：先让模型决定调用工具，再把工具结果交给模型总结。"""
     current_user = current_user or build_current_user(request)
@@ -366,14 +380,7 @@ async def chat_with_tools(
             f"summary={json.dumps(build_tool_results_summary(tool_results), ensure_ascii=False)}"
         )
 
-    if redis:
-        await cache_chat_response(
-            redis=redis,
-            question=user_message,
-            answer=answer,
-            model=model,
-        )
-
+    # 工具类答案不进缓存：订单状态会变，缓存反而会返回过期结果
     if db and request.session_id:
         if tool_results:
             await save_tool_chat_messages(
@@ -407,7 +414,7 @@ async def chat_with_tools(
         model=model,
         usage=usage,
         sources=[],
-        latency_ms=500,
+        latency_ms=elapsed_ms(started_at),
     )
 
 
@@ -538,6 +545,15 @@ async def respond_with_intent_gate(
         sources=[],
         latency_ms=0,
     )
+
+
+def elapsed_ms(started_at: float | None) -> int:
+    """把 perf_counter 起点换算成毫秒耗时，没传起点就返回 0。"""
+
+    if started_at is None:
+        return 0
+
+    return int((time.perf_counter() - started_at) * 1000)
 
 
 def build_chat_response(

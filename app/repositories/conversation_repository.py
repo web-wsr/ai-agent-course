@@ -1,4 +1,5 @@
 import uuid
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -7,17 +8,19 @@ from app.models.message import Message
 from app.schemas.chat import ChatMessage, MessageRole, MessageStatus
 from app.schemas.conversation import ConversationCreateRequest
 
+
 class ConversationRespository:
     async def create(
-            self,
-            db: AsyncSession,
-            request: ConversationCreateRequest,
-            user_id: str,
+        self,
+        db: AsyncSession,
+        request: ConversationCreateRequest,
+        user_id: str | None = None,
     ) -> Conversation:
         conversation = Conversation(
             id=f"c_{uuid.uuid4().hex[:8]}",
             title=request.title,
             user_id=user_id,
+            status="active",
         )
         db.add(conversation)
         await db.commit()
@@ -25,9 +28,10 @@ class ConversationRespository:
         return conversation
 
     async def get_messages(
-            self,
-            db: AsyncSession,
-            conversation_id: str,
+        self,
+        db: AsyncSession,
+        conversation_id: str,
+        limit: int = 50,
     ) -> list[Message]:
         stmt = (
             select(Message)
@@ -41,6 +45,7 @@ class ConversationRespository:
                 Message.role != MessageRole.TOOL.value,
             )
             .order_by(Message.created_at.asc())
+            .limit(limit)
         )
         result = await db.execute(stmt)
         messages = result.scalars().all()
@@ -54,18 +59,18 @@ class ConversationRespository:
         ]
 
     async def add_message(
-            self,
-            db: AsyncSession,
-            conversation_id: str,
-            role: str,
-            content: str,
-            model: str | None = None,
-            prompt_tokens: int = 0,
-            completion_tokens: int = 0,
-            total_tokens: int = 0,
-            status: str = MessageStatus.COMPLETED.value,
+        self,
+        db: AsyncSession,
+        conversation_id: str,
+        role: str,
+        content: str,
+        model: str | None = None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int = 0,
+        status: str = MessageStatus.COMPLETED.value,
     ) -> Message:
-        message = Message( 
+        message = Message(
             id=f"m_{uuid.uuid4().hex[:8]}",
             conversation_id=conversation_id,
             role=role,
@@ -83,37 +88,55 @@ class ConversationRespository:
         return message
 
     async def list(
-            self,
-            db: AsyncSession,
-            offset: int = 0,
-            limit: int = 10
+        self,
+        db: AsyncSession,
+        user_id: str | None = None,
+        offset: int = 0,
+        limit: int = 10,
     ) -> list[Conversation]:
         stmt = (
             select(Conversation)
+            .where(Conversation.status == "active")
             .order_by(Conversation.created_at.desc())
             .offset(offset)
             .limit(limit)
         )
+
+        if user_id:
+            stmt = stmt.where(Conversation.user_id == user_id)
 
         result = await db.execute(stmt)
 
         return list(result.scalars().all())
 
     async def get_by_id(
-    self,
-    db: AsyncSession,
-    conversation_id: str,
+        self,
+        db: AsyncSession,
+        conversation_id: str,
     ) -> Conversation | None:
-        stmt = select(Conversation).where(Conversation.id == conversation_id)
+        stmt = select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.status == "active",
+        )
         result = await db.execute(stmt)
 
         return result.scalar_one_or_none()
-    
+
+    async def archive_conversation(
+        self,
+        db: AsyncSession,
+        conversation_id: str,
+    ) -> bool:
+        conversation = await self.get_by_id(db=db, conversation_id=conversation_id)
+
+        if not conversation:
+            return False
+
+        conversation.status = "archived"
+
+        await db.commit()
+
+        return True
 
 
 conversation_repository = ConversationRespository()
-
-
-
-
-

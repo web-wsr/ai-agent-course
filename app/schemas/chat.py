@@ -105,3 +105,4 @@ class ChatResponse(BaseModel):
     sources: list[SourceDocument] = Field(default_factory=list, description="引用来源")
     trace_id: str | None = Field(default=None, description="链路追踪 ID")
     latency_ms: int = Field(default=0, ge=0, description="接口耗时，单位毫秒")
+    metadata: dict[str, Any] = Field(default_factory=dict, description="扩展元数据")

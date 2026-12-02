@@ -20,6 +20,9 @@ from app.services.conversation_service import (
     get_conversation_messages,
 )
 from app.services.conversation_service import (
+    get_conversation as get_conversation_service,
+)
+from app.services.conversation_service import (
     list_conversations as list_conversations_service,
 )
 
@@ -45,6 +48,7 @@ async def create_new_conversation(
 )
 async def get_messages(
     db: Annotated[AsyncSession, Depends(get_db_session)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
     redis: Annotated[Redis, Depends(get_redis_client)],
     conversation_id: str = Path(..., description="会话 ID"),
 ) -> ApiResponse[ConversationMessageResponse]:
@@ -72,3 +76,20 @@ async def list_conversations(
             "items": result,  # 这里可以返回实际的会话列表
         }
     )
+
+
+@router.get(
+    "/conversations/{conversation_id}",
+    response_model=ApiResponse[ConversationResponse],
+)
+async def get_conversation(
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    conversation_id: str = Path(..., description="会话 ID"),
+) -> ApiResponse[ConversationResponse]:
+    result = await get_conversation_service(
+        db=db,
+        conversation_id=conversation_id,
+    )
+
+    return ApiResponse[ConversationResponse](data=result)

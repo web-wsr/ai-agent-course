@@ -37,12 +37,14 @@ async def chat(
     current_user: Annotated[CurrentUser, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     redis: Annotated[Redis, Depends(get_redis_client)],
+    llm_provider: Annotated[BaseLLMProvider, Depends(get_llm_provider)],
 ) -> ApiResponse[ChatResponse]:
     result = await chat_with_ai(
         request=request,
         db=db,
         redis=redis,
         current_user=current_user,
+        llm_provider=llm_provider,
     )
     result.trace_id = f"{result.trace_id}_user_{current_user.user_id}"
 

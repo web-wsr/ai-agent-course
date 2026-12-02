@@ -128,6 +128,24 @@ class ToolFlowProvider(BaseLLMProvider):
         yield  # pragma: no cover
 
 
+class FakeRedis:
+    """只实现 get / set 的最小缓存替身，记录读写次数。"""
+
+    def __init__(self, cached: str | None = None) -> None:
+        self.cached = cached
+        self.get_calls: list[str] = []
+        self.set_calls: list[tuple] = []
+
+    async def get(self, key: str):
+        self.get_calls.append(key)
+        return self.cached
+
+    async def set(self, key: str, value: str, ex: int | None = None):
+        self.set_calls.append((key, value, ex))
+        self.cached = value
+        return True
+
+
 class PlainProvider(BaseLLMProvider):
     """普通回答，永远不调工具。"""
 
@@ -312,6 +330,86 @@ def test_tool_route_without_tool_calls_saves_plain_messages():
 
     log_messages = [call.args[0] for call in log_info.call_args_list]
     assert any("chat_tool_calls" in m and "count=0" in m for m in log_messages)
+
+
+def test_tool_scenario_skips_cache_read():
+    """电商订单问题即使有缓存，也必须走工具拿实时状态。"""
+
+    provider = ToolFlowProvider()
+    redis = FakeRedis(cached="旧缓存：您的订单还没发货")
+
+    with (
+        patch_intent("query_order"),
+        patch.object(conversation_repository, "add_message", AsyncMock()),
+    ):
+        result = asyncio.run(
+            chat_with_ai(build_request(), db=DB, redis=redis, llm_provider=provider)
+        )
+
+    assert redis.get_calls == [], "工具场景不应该读缓存"
+    assert redis.set_calls == [], "工具答案不进缓存"
+    assert len(provider.requests) == 2
+    assert result.answer == TOOL_ANSWER
+
+
+def test_cache_hit_still_saves_messages():
+    """非工具场景命中缓存时，也要把这一轮问答落库，并使用统一 ChatResponse。"""
+
+    provider = PlainProvider("不应该被调用")
+    redis = FakeRedis(cached="缓存里的标准回答")
+    add_message = AsyncMock()
+
+    with (
+        patch_intent("product_question"),
+        patch.object(conversation_repository, "add_message", add_message),
+    ):
+        result = asyncio.run(
+            chat_with_ai(
+                build_request("这个手表防水吗"),
+                db=DB,
+                redis=redis,
+                llm_provider=provider,
+            )
+        )
+
+    assert provider.requests == [], "命中缓存不应该再调模型"
+    assert result.answer == "缓存里的标准回答"
+    assert result.message_id.startswith("m_")
+    assert result.trace_id.startswith("trace_")
+    assert result.session_id == SESSION_ID
+    assert result.latency_ms >= 0
+    assert result.usage.total_tokens == 0
+
+    saved_roles = [call.kwargs["role"] for call in add_message.await_args_list]
+    assert saved_roles == ["user", "assistant"]
+    assert add_message.await_args_list[1].kwargs["content"] == "缓存里的标准回答"
+
+
+def test_cache_miss_writes_cache_and_db():
+    provider = PlainProvider("新生成的回答")
+    redis = FakeRedis(cached=None)
+    add_message = AsyncMock()
+
+    with (
+        patch_intent("product_question"),
+        patch.object(conversation_repository, "add_message", add_message),
+    ):
+        result = asyncio.run(
+            chat_with_ai(
+                build_request("这个手表防水吗"),
+                db=DB,
+                redis=redis,
+                llm_provider=provider,
+            )
+        )
+
+    assert len(provider.requests) == 1
+    assert result.answer == "新生成的回答"
+    assert len(redis.set_calls) == 1
+    assert redis.set_calls[0][1] == "新生成的回答"
+
+    saved_roles = [call.kwargs["role"] for call in add_message.await_args_list]
+    assert saved_roles == ["user", "assistant"]
 
 
 def main():

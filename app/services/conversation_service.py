@@ -1,3 +1,4 @@
+from app.core.exceptions import AppException, ErrorCode
 from app.core.logging import get_logger
 from app.redis.cache import cache_recent_messages, get_cached_recent_messages
 from app.repositories.conversation_repository import conversation_repository
@@ -6,6 +7,7 @@ from app.schemas.conversation import (
     ConversationMessageResponse,
     ConversationResponse,
 )
+from fastapi import status
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -62,10 +64,10 @@ async def get_conversation_messages(
 
 
 async def list_conversations(
-    db: AsyncSession, offset: int = 0, limit: int = 10
+    db: AsyncSession, user_id: str | None = None, offset: int = 0, limit: int = 10
 ) -> list[ConversationResponse]:
     conversations = await conversation_repository.list(
-        db=db, offset=offset, limit=limit
+        db=db, user_id=user_id, offset=offset, limit=limit
     )
 
     return [
@@ -78,3 +80,25 @@ async def list_conversations(
         )
         for conversation in conversations
     ]
+
+
+async def get_conversation(
+    db: AsyncSession, conversation_id: str
+) -> ConversationResponse:
+    conversation = await conversation_repository.get_by_id(
+        db=db, conversation_id=conversation_id
+    )
+
+    if not conversation:
+        raise AppException(
+            message="会话不存在",
+            code=ErrorCode.NOT_FOUND,
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+
+    return ConversationResponse(
+        conversation_id=conversation.id,
+        title=conversation.title,
+        status=conversation.status,
+        created_at=conversation.created_at,
+    )
