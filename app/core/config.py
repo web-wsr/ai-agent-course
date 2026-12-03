@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     glm_api_key: str = Field(default="")
     glm_base_url: str = Field(default="https://open.bigmodel.cn/api/paas/v4")
 
+    auto_api_key: str = Field(default="")
+    auto_base_url: str = Field(default="https://tokenhub.tencentmaas.com/plan/v3")
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
