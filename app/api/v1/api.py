@@ -7,6 +7,9 @@ from app.api.v1.chat import router as chat_router
 from app.api.v1.conversations import router as conversations_router
 from app.api.v1.documents import router as documents_router
 from app.api.v1.health import router as health_router
+from app.api.v1.langchain_structured_outputs import (
+    router as langchain_structured_outputs_router,
+)
 from app.api.v1.models import router as models_router
 from app.api.v1.prompts import router as prompts_router
 from app.api.v1.rag import router as rag_router
@@ -56,4 +59,9 @@ api_router.include_router(
     tool_calling_router,
     tags=["Tool Calling"],
     dependencies=[Depends(verify_api_key)],
+)
+
+api_router.include_router(
+    langchain_structured_outputs_router,
+    tags=["LangChain Structured Outputs"],
 )
