@@ -10,6 +10,7 @@ from app.api.v1.health import router as health_router
 from app.api.v1.langchain_structured_outputs import (
     router as langchain_structured_outputs_router,
 )
+from app.api.v1.langchain_tools import router as langchain_tools_router
 from app.api.v1.models import router as models_router
 from app.api.v1.prompts import router as prompts_router
 from app.api.v1.rag import router as rag_router
@@ -64,4 +65,10 @@ api_router.include_router(
 api_router.include_router(
     langchain_structured_outputs_router,
     tags=["LangChain Structured Outputs"],
+)
+
+api_router.include_router(
+    langchain_tools_router,
+    tags=["LangChain Tools"],
+    dependencies=[Depends(verify_api_key)],
 )
