@@ -7,6 +7,7 @@ from app.api.v1.chat import router as chat_router
 from app.api.v1.conversations import router as conversations_router
 from app.api.v1.documents import router as documents_router
 from app.api.v1.health import router as health_router
+from app.api.v1.langchain_agent_rag import router as langchain_agent_rag_router
 from app.api.v1.langchain_agents import router as langchain_agents_router
 from app.api.v1.langchain_rag import router as langchain_rag_router
 from app.api.v1.langchain_structured_outputs import (
@@ -84,5 +85,11 @@ api_router.include_router(
 api_router.include_router(
     langchain_rag_router,
     tags=["LangChain RAG"],
+    dependencies=[Depends(verify_api_key)],
+)
+
+api_router.include_router(
+    langchain_agent_rag_router,
+    tags=["LangChain Agent RAG"],
     dependencies=[Depends(verify_api_key)],
 )
